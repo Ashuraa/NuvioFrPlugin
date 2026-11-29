@@ -4,6 +4,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { crawlFranceTv } from "./francetv.mjs";
 
 const KEY = process.env.TMDB_API_KEY;
 if (!KEY) {
@@ -87,6 +88,8 @@ const CATALOGS = [
   },
 
   /* ----- Jeunesse ----- */
+  // free kids shows on france.tv, matched to TMDB (see francetv.mjs)
+  { id: "francetv-kids", type: "series", name: "France.tv Jeunesse", preset: "francetv" },
   {
     id: "kids-series", type: "series", name: "Séries jeunesse",
     params: { with_genres: "10762", sort_by: "popularity.desc", "vote_count.gte": 20 },
@@ -277,11 +280,20 @@ async function main() {
   let total = 0;
   const detailTargets = new Map(); // metaId → { kind, tmdbId, type }
 
+  let ftv = { results: [], index: {} };
+  try {
+    ftv = await crawlFranceTv(tmdb, pool);
+  } catch (e) {
+    console.warn(`france.tv: ${e.message}`);
+  }
+  fs.mkdirSync(path.join(OUT, "francetv"), { recursive: true });
+  fs.writeFileSync(path.join(OUT, "francetv", "index.json"), JSON.stringify(ftv.index));
+
   for (const cat of CATALOGS) {
     const kind = cat.type === "series" ? "tv" : "movie";
     const seen = new Set();
-    const items = [];
-    for (let page = 1; page <= (cat.pages || PAGES) && items.length < 100; page++) {
+    const items = cat.preset === "francetv" ? ftv.results.slice() : [];
+    for (let page = 1; !cat.preset && page <= (cat.pages || PAGES) && items.length < 100; page++) {
       const d = cat.path
         ? await tmdb(cat.path, { ...(cat.params || {}), page })
         : await tmdb(`/discover/${kind}`, { ...cat.params, page, include_adult: "false" });
