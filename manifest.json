@@ -1,6 +1,6 @@
 {
   "name": "NuvioFrPlugin",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "scrapers": [
     {
       "id": "purstream",
@@ -8,11 +8,18 @@
       "description": "Films & séries VF/VOSTFR (purstream.club)",
       "version": "1.4.0",
       "author": "",
-      "supportedTypes": ["movie", "tv"],
+      "supportedTypes": [
+        "movie",
+        "tv"
+      ],
       "filename": "providers/purstream.js",
       "enabled": true,
-      "formats": ["m3u8"],
-      "contentLanguage": ["fr"]
+      "formats": [
+        "m3u8"
+      ],
+      "contentLanguage": [
+        "fr"
+      ]
     },
     {
       "id": "anime-sama",
@@ -20,11 +27,42 @@
       "description": "Anime VF/VOSTFR (anime-sama.to)",
       "version": "2.5.0",
       "author": "",
-      "supportedTypes": ["tv"],
+      "supportedTypes": [
+        "tv"
+      ],
       "filename": "providers/anime-sama.js",
       "enabled": true,
-      "formats": ["m3u8", "mp4"],
-      "contentLanguage": ["fr"]
+      "formats": [
+        "m3u8",
+        "mp4"
+      ],
+      "contentLanguage": [
+        "fr"
+      ]
+    },
+    {
+      "id": "kisskh",
+      "name": "💋 Kisskh",
+      "description": "Streams Korean dramas and movies from kisskh.do",
+      "version": "2.0.0",
+      "author": "",
+      "supportedTypes": [
+        "movie",
+        "tv"
+      ],
+      "filename": "providers/kisskh.js",
+      "enabled": true,
+      "formats": [
+        "mp4",
+        "m3u8"
+      ],
+      "logo": "https://i.postimg.cc/2yLnTzPP/kisskh.jpg",
+      "contentLanguage": [
+        "ko",
+        "ch",
+        "ja",
+        "th"
+      ]
     }
   ]
 }
