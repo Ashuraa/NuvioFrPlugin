@@ -4,7 +4,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { crawlFranceTv } from "./francetv.mjs";
+import { crawlFranceTv, syncEpisodes } from "./francetv.mjs";
 
 const KEY = process.env.TMDB_API_KEY;
 if (!KEY) {
@@ -286,8 +286,16 @@ async function main() {
   } catch (e) {
     console.warn(`france.tv: ${e.message}`);
   }
-  fs.mkdirSync(path.join(OUT, "francetv"), { recursive: true });
+  fs.mkdirSync(path.join(OUT, "francetv", "shows"), { recursive: true });
   fs.writeFileSync(path.join(OUT, "francetv", "index.json"), JSON.stringify(ftv.index));
+  try {
+    const maps = await syncEpisodes(ftv.index, tmdb, pool);
+    for (const [id, map] of Object.entries(maps)) {
+      fs.writeFileSync(path.join(OUT, "francetv", "shows", `${id}.json`), JSON.stringify(map));
+    }
+  } catch (e) {
+    console.warn(`france.tv sync: ${e.message}`);
+  }
 
   for (const cat of CATALOGS) {
     const kind = cat.type === "series" ? "tv" : "movie";

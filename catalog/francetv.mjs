@@ -107,3 +107,120 @@ export async function crawlFranceTv(tmdb, pool) {
   if (missing.length) console.log(`  sans correspondance TMDB: ${missing.join(", ")}`);
   return { results, index };
 }
+
+/* ---------- episode sync: TMDB S/E → france.tv episode page ---------- */
+
+/** Episode cards on a listing page + last page number. */
+function parseListing(html) {
+  const eps = [];
+  const re = /href="(\/[^"]+\/\d+-[^"]+\.html)"[\s\S]{0,400}?(?:<span[^>]*>[^<]+<\/span>[\s\S]{0,200}?)?>S(\d+) E(\d+)(?: - ([^<]*))?</g;
+  let m;
+  while ((m = re.exec(html))) eps.push({ url: m[1], s: +m[2], e: +m[3], title: decode(m[4] || "").trim() });
+  let pages = 1;
+  for (const p of html.matchAll(/href="\?page=(\d+)"/g)) pages = Math.max(pages, +p[1]);
+  return { eps, pages };
+}
+
+/** Every episode france.tv has for a show (all "saison-N" folders, all pages). */
+async function allEpisodes(showPath) {
+  const html = await page(showPath);
+  const esc = showPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const folders = [...new Set([...html.matchAll(new RegExp(`href="${esc}(saison-\\d+)/"`, "g"))].map((m) => m[1]))];
+  const listings = folders.length ? folders.map((f) => showPath + f + "/") : [showPath];
+  const out = new Map();
+  for (const base of listings) {
+    let first;
+    try {
+      first = parseListing(base === showPath ? html : await page(base));
+    } catch {
+      continue;
+    }
+    const all = [...first.eps];
+    for (let p = 2; p <= Math.min(first.pages, 30); p++) {
+      try {
+        all.push(...parseListing(await page(base + "?page=" + p)).eps);
+      } catch {}
+    }
+    all.forEach((e) => out.set(e.url, e));
+  }
+  return [...out.values()];
+}
+
+/** Sørensen–Dice similarity on character bigrams (tolerates "George"/"Georges", "4 vents"/"quatre vents"). */
+function dice(a, b) {
+  if (a === b) return 1;
+  if (a.length < 2 || b.length < 2) return 0;
+  const grams = (s) => {
+    const m = new Map();
+    for (let i = 0; i < s.length - 1; i++) m.set(s.slice(i, i + 2), (m.get(s.slice(i, i + 2)) || 0) + 1);
+    return m;
+  };
+  const A = grams(a), B = grams(b);
+  let inter = 0;
+  for (const [g, n] of A) inter += Math.min(n, B.get(g) || 0);
+  return (2 * inter) / (a.length - 1 + b.length - 1);
+}
+
+/**
+ * For each show: map "season:episode" (TMDB numbering) → france.tv episode path.
+ * Matching by episode title first (france.tv's own "Sx Ey" labels are sometimes off,
+ * e.g. Peppa Pig "S1 E18 Les déguisements" is TMDB S1E38); falls back to the label.
+ * @returns { tmdbId: { "1:38": "/france-5/peppa-pig/saison-1/137153-les-deguisements.html", … } }
+ */
+export async function syncEpisodes(index, tmdb, pool) {
+  const maps = {};
+  let byTitle = 0, byLabel = 0;
+  await pool(Object.entries(index), 4, async ([tmdbId, showPath]) => {
+    try {
+      const ftv = await allEpisodes(showPath);
+      if (!ftv.length) return;
+      const show = await tmdb(`/tv/${tmdbId}`);
+      const seasons = (show.seasons || []).map((s) => s.season_number).filter((n) => n > 0);
+      const tm = [];
+      for (const s of seasons) {
+        try {
+          const d = await tmdb(`/tv/${tmdbId}/season/${s}`);
+          (d.episodes || []).forEach((e) => tm.push({ s, e: e.episode_number, t: norm(e.name) }));
+        } catch {}
+      }
+      const map = {};
+      const taken = new Set();
+      // 1) title matches, best score first
+      const pairs = [];
+      for (const f of ftv) {
+        const ft = norm(f.title);
+        if (ft.length < 3) continue;
+        for (const t of tm) {
+          const sc = dice(ft, t.t) + (t.s === f.s && t.e === f.e ? 0.01 : 0); // tie-break: same label
+          if (sc >= 0.8) pairs.push({ f, t, sc });
+        }
+      }
+      pairs.sort((a, b) => b.sc - a.sc);
+      // titles TMDB knows are never placed by their (possibly wrong) france.tv label,
+      // e.g. a duplicate "Les déguisements" page must not land on TMDB S1E18
+      const knownTitle = new Set(pairs.map((p) => p.f.url));
+      const usedF = new Set();
+      for (const { f, t } of pairs) {
+        const k = `${t.s}:${t.e}`;
+        if (usedF.has(f.url) || taken.has(k)) continue;
+        usedF.add(f.url);
+        taken.add(k);
+        map[k] = f.url;
+        byTitle++;
+      }
+      // 2) title unknown to TMDB → trust france.tv's label
+      for (const f of ftv) {
+        const k = `${f.s}:${f.e}`;
+        if (usedF.has(f.url) || knownTitle.has(f.url) || taken.has(k)) continue;
+        taken.add(k);
+        map[k] = f.url;
+        byLabel++;
+      }
+      maps[tmdbId] = map;
+    } catch (e) {
+      console.warn(`  sync ${showPath}: ${e.message}`);
+    }
+  });
+  console.log(`france.tv épisodes: ${byTitle} reliés par titre, ${byLabel} par numéro, ${Object.keys(maps).length} émissions`);
+  return maps;
+}

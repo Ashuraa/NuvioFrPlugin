@@ -61,6 +61,21 @@ function getIndex() {
   });
 }
 
+var SHOWS_URL = "https://raw.githubusercontent.com/Ashuraa/NuvioFrPlugin/catalog/francetv/shows/";
+var _maps = {};
+
+/** { "season:episode": "/path/episode.html" } synced by the daily build; {} if missing. */
+function getShowMap(tmdbId) {
+  var c = _maps[tmdbId];
+  if (c && Date.now() - c.at < 6 * 3600 * 1000) return Promise.resolve(c.map);
+  return getJson(SHOWS_URL + tmdbId + ".json")
+    .catch(function () { return {}; })
+    .then(function (map) {
+      _maps[tmdbId] = { map: map, at: Date.now() };
+      return map;
+    });
+}
+
 /* ---------- 2. episode link ---------- */
 
 function decode(s) {
@@ -219,7 +234,13 @@ function getStreams(tmdbId, mediaType, season, episode) {
       var path = idx[String(tmdbId)];
       if (!path) return null;
       log("getStreams " + tmdbId + " S" + season + "E" + episode + " → " + path);
-      return findEpisode(path, season, episode);
+      // 1) synced map (TMDB numbering, matched by episode title in the daily build)
+      return getShowMap(tmdbId).then(function (map) {
+        var ep = map[season + ":" + episode];
+        if (ep) return { ep: { url: SITE + ep, show: "", title: "" } };
+        // 2) live search (episodes added since the last build)
+        return findEpisode(path, season, episode);
+      });
     })
     .then(function (f) {
       if (!f) return [];
@@ -248,9 +269,11 @@ function getStreams(tmdbId, mediaType, season, episode) {
   function buildStreams(hls, dash, q, info) {
     var minutes = info.video && info.video.duration ? Math.round(info.video.duration / 60) : null;
     // show name from the episode card; the player service's title is sometimes the episode's
-    var show = found.ep.show || (info.meta && info.meta.title) || "";
-    if (/france tv|france\.tv|replay/i.test(show) || show === found.ep.title) show = "";
-    var line2 = "🎬 S" + season + " E" + episode + (found.ep.title ? " - " + found.ep.title : "") + (show ? " | " + show : "");
+    var meta = info.meta || {};
+    var epTitle = found.ep.title || meta.additional_title || "";
+    var show = found.ep.show || meta.title || "";
+    if (/france tv|france\.tv|replay/i.test(show) || show === epTitle) show = "";
+    var line2 = "🎬 S" + season + " E" + episode + (epTitle ? " - " + epTitle : "") + (show ? " | " + show : "");
     var headers = { "User-Agent": UA };
 
     function make(url, kind, note) {
