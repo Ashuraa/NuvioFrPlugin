@@ -177,6 +177,95 @@ async function imdbId(kind, id) {
   return imdbCache.get(k);
 }
 
+/* ---------- detail pages (Stremio "meta" format) ---------- */
+
+const iso = (d) => (d ? new Date(d + "T00:00:00Z").toISOString() : undefined);
+const img = (p, size) => (p ? `${IMG}/${size}${p}` : undefined);
+
+function common(d) {
+  const cast = ((d.credits && d.credits.cast) || []).slice(0, 10).map((c) => c.name);
+  const trailer = ((d.videos && d.videos.results) || []).find((v) => v.site === "YouTube" && v.type === "Trailer");
+  return {
+    poster: img(d.poster_path, "w500"),
+    background: img(d.backdrop_path, "original"),
+    description: d.overview || undefined,
+    genres: (d.genres || []).map((g) => g.name),
+    cast: cast.length ? cast : undefined,
+    imdbRating: d.vote_average ? d.vote_average.toFixed(1) : undefined,
+    country: (d.origin_country || (d.production_countries || []).map((c) => c.iso_3166_1) || []).join(", ") || undefined,
+    trailers: trailer ? [{ source: trailer.key, type: "Trailer" }] : undefined,
+    links: d.external_ids && d.external_ids.imdb_id
+      ? [{ name: "IMDb", category: "imdb", url: `https://imdb.com/title/${d.external_ids.imdb_id}` }]
+      : undefined,
+  };
+}
+
+async function movieMeta(metaId, tmdbId) {
+  const d = await tmdb(`/movie/${tmdbId}`, { append_to_response: "credits,videos,external_ids", include_video_language: "fr,en" });
+  const directors = ((d.credits && d.credits.crew) || []).filter((c) => c.job === "Director").map((c) => c.name);
+  return {
+    id: metaId,
+    type: "movie",
+    name: d.title,
+    ...common(d),
+    director: directors.length ? directors : undefined,
+    releaseInfo: d.release_date ? d.release_date.slice(0, 4) : undefined,
+    released: iso(d.release_date),
+    runtime: d.runtime ? `${d.runtime} min` : undefined,
+    behaviorHints: { defaultVideoId: metaId },
+  };
+}
+
+async function seriesMeta(metaId, tmdbId) {
+  // details + 17 seasons in one request (TMDB allows 20 append_to_response items in total)
+  const FIRST = 17;
+  const first = Array.from({ length: FIRST }, (_, i) => `season/${i + 1}`);
+  const d = await tmdb(`/tv/${tmdbId}`, {
+    append_to_response: ["credits", "videos", "external_ids", ...first].join(","),
+    include_video_language: "fr,en",
+  });
+  const seasons = {};
+  for (let s = 1; s <= FIRST; s++) if (d[`season/${s}`]) seasons[s] = d[`season/${s}`];
+  const last = Math.max(0, ...(d.seasons || []).map((s) => s.season_number));
+  for (let start = FIRST + 1; start <= last; start += 20) {
+    const more = Array.from({ length: Math.min(20, last - start + 1) }, (_, i) => `season/${start + i}`);
+    const x = await tmdb(`/tv/${tmdbId}`, { append_to_response: more.join(",") });
+    more.forEach((k) => x[k] && (seasons[+k.split("/")[1]] = x[k]));
+  }
+
+  const videos = [];
+  for (const s of Object.keys(seasons).map(Number).sort((a, b) => a - b)) {
+    for (const ep of seasons[s].episodes || []) {
+      videos.push({
+        id: `${metaId}:${s}:${ep.episode_number}`,
+        title: ep.name || `Épisode ${ep.episode_number}`,
+        season: s,
+        episode: ep.episode_number,
+        released: iso(ep.air_date),
+        overview: ep.overview || undefined,
+        thumbnail: img(ep.still_path, "w300"),
+        rating: ep.vote_average ? ep.vote_average.toFixed(1) : undefined,
+        runtime: ep.runtime ? `${ep.runtime} min` : undefined,
+      });
+    }
+  }
+
+  const y1 = d.first_air_date ? d.first_air_date.slice(0, 4) : "";
+  const y2 = d.in_production ? "" : d.last_air_date ? d.last_air_date.slice(0, 4) : "";
+  return {
+    id: metaId,
+    type: "series",
+    name: d.name,
+    ...common(d),
+    director: (d.created_by || []).map((c) => c.name).filter(Boolean),
+    releaseInfo: y1 ? (y2 && y2 !== y1 ? `${y1}-${y2}` : d.in_production ? `${y1}-` : y1) : undefined,
+    released: iso(d.first_air_date),
+    status: d.status,
+    runtime: d.episode_run_time && d.episode_run_time[0] ? `${d.episode_run_time[0]} min` : undefined,
+    videos,
+  };
+}
+
 async function main() {
   const genres = {};
   for (const kind of ["tv", "movie"]) {
@@ -186,6 +275,7 @@ async function main() {
 
   fs.rmSync(OUT, { recursive: true, force: true });
   let total = 0;
+  const detailTargets = new Map(); // metaId → { kind, tmdbId, type }
 
   for (const cat of CATALOGS) {
     const kind = cat.type === "series" ? "tv" : "movie";
@@ -207,6 +297,8 @@ async function main() {
     const metas = await pool(items, 8, async (r) => {
       const imdb = await imdbId(kind, r.id);
       const date = r.first_air_date || r.release_date || "";
+      const metaId = imdb || `tmdb:${r.id}`;
+      if (!detailTargets.has(metaId)) detailTargets.set(metaId, { kind, tmdbId: r.id, type: cat.type });
       return {
         id: imdb || `tmdb:${r.id}`,
         type: cat.type,
@@ -233,12 +325,28 @@ async function main() {
     console.log(`${cat.id}: ${metas.length} items`);
   }
 
+  // French detail pages for every title in the rows: /meta/<type>/<id>.json
+  let ok = 0;
+  const targets = [...detailTargets.entries()];
+  await pool(targets, 8, async ([metaId, t]) => {
+    try {
+      const meta = t.kind === "tv" ? await seriesMeta(metaId, t.tmdbId, genres) : await movieMeta(metaId, t.tmdbId);
+      const dir = path.join(OUT, "meta", t.type);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, `${metaId}.json`), JSON.stringify({ meta }));
+      ok++;
+    } catch (e) {
+      console.warn(`meta ${metaId}: ${e.message}`);
+    }
+  });
+  console.log(`meta: ${ok}/${targets.length} fiches`);
+
   const manifest = {
     id: "community.nuviofr.catalogs",
-    version: "1.0." + Math.floor(Date.now() / 864e5),
+    version: "1.1." + Math.floor(Date.now() / 864e5),
     name: "Catalogues FR",
     description: "Films, séries, anime, jeunesse et dramas asiatiques en français. Mis à jour chaque jour depuis TMDB.",
-    resources: ["catalog"],
+    resources: ["catalog", { name: "meta", types: ["movie", "series"], idPrefixes: ["tt", "tmdb:"] }],
     types: ["series", "movie"],
     catalogs: CATALOGS.map((c) => ({ type: c.type, id: c.id, name: c.name, extra: [{ name: "skip", isRequired: false }] })),
     behaviorHints: { configurable: false },
