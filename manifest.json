@@ -68,7 +68,7 @@
       "id": "francetv",
       "name": "France.tv",
       "description": "Programmes jeunesse gratuits de france.tv (Okoo), en VF",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "author": "",
       "supportedTypes": [
         "tv"

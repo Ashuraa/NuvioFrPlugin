@@ -119,10 +119,37 @@ function findEpisode(showPath, season, episode) {
     });
   }
 
-  return searchListing(seasonUrl).catch(function () {
-    // single-season shows list their episodes on the show page itself
-    return searchListing(SITE + showPath);
-  });
+  // france.tv "saison-N" folders don't always match the real season: e.g. Peppa Pig's
+  // saison-8 page holds S3E8, S5E1, S7E5… The "Sx Ey" card label is reliable, so if the
+  // episode isn't in its own folder, look through the show's other folders.
+  function searchOtherSeasons(prev) {
+    if (prev && prev.ep) return prev;
+    return getText(SITE + showPath)
+      .then(function (html) {
+        var re = new RegExp('href="' + showPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + '(saison-\\d+)/"', "g");
+        var folders = {}, m;
+        while ((m = re.exec(html))) folders[m[1]] = true;
+        delete folders["saison-" + season];
+        var list = Object.keys(folders).slice(0, 25);
+        if (!list.length) return prev || { ep: null };
+        return Promise.all(
+          list.map(function (f) {
+            return searchListing(SITE + showPath + f + "/").catch(function () { return { ep: null }; });
+          })
+        ).then(function (res) {
+          var hit = res.filter(function (r) { return r.ep; })[0];
+          return hit || prev || { ep: null };
+        });
+      })
+      .catch(function () { return prev || { ep: null }; });
+  }
+
+  return searchListing(seasonUrl)
+    .catch(function () {
+      // single-season shows list their episodes on the show page itself
+      return searchListing(SITE + showPath);
+    })
+    .then(searchOtherSeasons);
 }
 
 /* ---------- 3-5. video ---------- */

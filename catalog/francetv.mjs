@@ -4,8 +4,17 @@
 
 const SITE = "https://www.france.tv";
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
-const CATEGORIES = ["/enfants/", "/enfants/trois-cinq-ans/", "/enfants/six-huit-ans/", "/enfants/neuf-douze-ans/"];
+const CATEGORIES = [
+  "/enfants/",
+  "/enfants/trois-cinq-ans/",
+  "/enfants/six-huit-ans/",
+  "/enfants/neuf-douze-ans/",
+  "/enfants/toutes-les-videos/", // also links kids shows filed under a channel (/france-5/peppa-pig/…)
+];
 const NOT_SHOWS = new Set(["trois-cinq-ans", "six-huit-ans", "neuf-douze-ans", "toutes-les-videos"]);
+// kids shows filed under the channel that airs them, e.g. /france-3/lego-ninjago/
+const CHANNELS = new Set(["france-2", "france-3", "france-4", "france-5", "okoo"]);
+const NOT_CHANNEL_SHOWS = new Set(["direct", "programme-tv", "toutes-les-videos", "videos", "series-et-fictions"]);
 
 async function page(p) {
   const r = await fetch(SITE + p, { headers: { "User-Agent": UA, "Accept-Language": "fr-FR,fr" } });
@@ -36,12 +45,16 @@ async function listShows() {
   const shows = new Set();
   for (const cat of CATEGORIES) {
     const html = await page(cat);
-    for (const m of html.matchAll(/href="(\/enfants\/(?:[a-z0-9-]+\/)?[a-z0-9-]+\/)"/g)) {
-      const parts = m[1].split("/").filter(Boolean); // ["enfants", ...]
-      if (parts.length < 2 || parts.length > 3) continue;
-      if (parts.length === 2 && NOT_SHOWS.has(parts[1])) continue;
-      if (parts.length === 3 && !NOT_SHOWS.has(parts[1])) continue; // /enfants/<show>/saison-x
-      shows.add(m[1]);
+    for (const m of html.matchAll(/href="(\/[a-z0-9-]+\/(?:[a-z0-9-]+\/)?[a-z0-9-]+\/)"/g)) {
+      const parts = m[1].split("/").filter(Boolean);
+      if (parts[0] === "enfants") {
+        if (parts.length < 2 || parts.length > 3) continue;
+        if (parts.length === 2 && NOT_SHOWS.has(parts[1])) continue;
+        if (parts.length === 3 && !NOT_SHOWS.has(parts[1])) continue; // /enfants/<show>/saison-x
+        shows.add(m[1]);
+      } else if (CHANNELS.has(parts[0]) && parts.length === 2 && !NOT_CHANNEL_SHOWS.has(parts[1])) {
+        shows.add(m[1]);
+      }
     }
   }
   return [...shows];
