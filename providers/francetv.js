@@ -169,12 +169,20 @@ function findEpisode(showPath, season, episode) {
 
 /* ---------- 3-5. video ---------- */
 
+/**
+ * The episode's OWN video id. The page also embeds other videos (next episodes,
+ * suggestions), so never fall back to "any uuid": that played the wrong episode.
+ */
 function videoIds(html) {
+  var own = html.match(/playerReplayId\\?"\s*:\s*\\?"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/) ||
+    html.match(/video_factory_id\\?"\s*:\s*\\?"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/);
+  if (own) return [own[1]];
   var counts = {};
   var re = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g;
   var m;
   while ((m = re.exec(html))) counts[m[0]] = (counts[m[0]] || 0) + 1;
-  return Object.keys(counts).sort(function (a, b) { return counts[b] - counts[a]; });
+  // unknown page layout: only the most frequent id, never the others
+  return Object.keys(counts).sort(function (a, b) { return counts[b] - counts[a]; }).slice(0, 1);
 }
 
 function k7(id, browser) {
@@ -191,23 +199,25 @@ function sign(url) {
 }
 
 /** First uuid on the page that the player service knows, without DRM. */
+/** The episode's video, only if France TV serves it without DRM. */
 function resolveVideo(ids) {
-  var i = 0;
-  function next() {
-    if (i >= Math.min(ids.length, 5)) return Promise.reject(new Error("vidéo introuvable"));
-    var id = ids[i++];
-    return k7(id, "safari")
-      .then(function (d) {
-        if (!d.video || !d.video.url) return next();
-        if (d.video.drm) throw new Error("vidéo protégée par DRM");
-        return { id: id, info: d };
-      })
-      .catch(function (e) {
-        if (/DRM/.test(e.message)) throw e;
-        return next();
-      });
-  }
-  return next();
+  if (!ids.length) return Promise.reject(new Error("vidéo introuvable"));
+  var id = ids[0];
+  // read the body even on HTTP errors: France TV puts its error code there
+  return tfetch(
+    "https://k7.ftven.fr/videos/" + id +
+      "?country_code=FR&device_type=desktop&browser=safari&domain=www.france.tv&capabilities=gpl",
+    { headers: { "User-Agent": UA, Accept: "application/json" } }
+  ).then(function (r) {
+    return r.json();
+  }).catch(function () {
+    return {};
+  }).then(function (d) {
+    // code 2019 = only served to DRM-capable players: not playable here
+    if (d.code === 2019 || (d.video && d.video.drm)) throw new Error("épisode protégé par DRM sur france.tv");
+    if (!d.video || !d.video.url) throw new Error("vidéo indisponible" + (d.code ? " (code " + d.code + ")" : ""));
+    return { id: id, info: d };
+  });
 }
 
 function bestQuality(masterUrl) {
