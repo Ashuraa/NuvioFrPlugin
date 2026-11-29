@@ -74,10 +74,17 @@ function decode(s) {
 /** Episode cards on a listing page: [{ url, season, episode, title }] + last page number. */
 function parseListing(html) {
   var eps = [];
-  var re = /href="(\/[^"]+\/\d+-[^"]+\.html)"[\s\S]{0,400}?>S(\d+) E(\d+)(?: - ([^<]*))?</g;
+  // card: <a href=".../123-slug.html"><div><span>Show name</span><div><span>S1 E2 - Title</span>
+  var re = /href="(\/[^"]+\/\d+-[^"]+\.html)"[\s\S]{0,400}?(?:<span[^>]*>([^<]+)<\/span>[\s\S]{0,200}?)?>S(\d+) E(\d+)(?: - ([^<]*))?</g;
   var m;
   while ((m = re.exec(html))) {
-    eps.push({ url: SITE + m[1], season: +m[2], episode: +m[3], title: decode(m[4] || "").trim() });
+    eps.push({
+      url: SITE + m[1],
+      show: decode(m[2] || "").trim(),
+      season: +m[3],
+      episode: +m[4],
+      title: decode(m[5] || "").trim(),
+    });
   }
   var pages = 1;
   var p = /href="\?page=(\d+)"/g;
@@ -213,9 +220,9 @@ function getStreams(tmdbId, mediaType, season, episode) {
 
   function buildStreams(hls, dash, q, info) {
     var minutes = info.video && info.video.duration ? Math.round(info.video.duration / 60) : null;
-    // the player service has the real show name (listing pages carry France TV's generic title)
-    var show = (info.meta && info.meta.title) || "";
-    if (/france tv|france\.tv|replay/i.test(show)) show = "";
+    // show name from the episode card; the player service's title is sometimes the episode's
+    var show = found.ep.show || (info.meta && info.meta.title) || "";
+    if (/france tv|france\.tv|replay/i.test(show) || show === found.ep.title) show = "";
     var line2 = "🎬 S" + season + " E" + episode + (found.ep.title ? " - " + found.ep.title : "") + (show ? " | " + show : "");
     var headers = { "User-Agent": UA };
 
