@@ -14,7 +14,7 @@
  */
 
 var DOMAINS_URL = "https://raw.githubusercontent.com/wooodyhood/nuvio-repo/main/domains.json";
-var PURSTREAM_FALLBACK = "club";
+var PURSTREAM_FALLBACK = "eat";
 var PURSTREAM_API = "https://api.purstream." + PURSTREAM_FALLBACK + "/api/v1";
 var PURSTREAM_REFERER = "https://purstream." + PURSTREAM_FALLBACK + "/";
 var PURSTREAM_UA =
