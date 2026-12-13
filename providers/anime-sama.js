@@ -1,10 +1,12 @@
 /**
- * Nuvio provider — anime-sama.to (anime VOSTFR / VF)
+ * Nuvio provider — anime-sama (anime VOSTFR / VF)
  *
  * Nuvio calls getStreams(tmdbId, "tv", season, episode).
  * Runtime: Hermes — native fetch, CommonJS, no async/await, no eval.
  *
  * Flow:
+ *   0. domain: candidates from anime-sama.pw (official address page) + built-in fallbacks,
+ *      each probed with a real search → first one that answers becomes BASE (cached)
  *   1. TMDB (fr/en/original titles, year, episode count per season)
  *   2. anime-sama search  POST /template-php/defaut/fetch.php  (query=…)  → catalogue slug
  *   3. catalogue page → ordered list of "saisonN" panels (films / kai / hors-série ignored)
@@ -16,7 +18,13 @@
  *   6. embed → direct m3u8/mp4 (plain HTML, p.a.c.k.e.r decoded by string substitution, sibnet)
  */
 
-var BASE = "https://anime-sama.to";
+// Set by resolveBase() before anything else touches the site.
+var BASE = null;
+// Official page listing anime-sama's domains (it survives domain changes).
+var DOMAINS_PAGE = "https://anime-sama.pw/";
+// Used if anime-sama.pw is down; tried after the domains it lists.
+var FALLBACK_DOMAINS = ["anime-sama.tv", "anime-sama.si", "anime-sama.to", "anime-sama.org"];
+var BASE_TTL_MS = 30 * 60 * 1000;
 var UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
 var TMDB_KEY = "f3d757824f08ea2cff45eb8f47ca3a1e";
 var LANGS = ["vostfr", "vf"];
@@ -111,6 +119,86 @@ function firstOf(items, fn) {
       });
   }
   return next();
+}
+
+/* ---------- 0. working domain ---------- */
+
+/** Domains named on anime-sama.pw: the main button's link first, then its checked-domains list. */
+function listedDomains() {
+  return tfetch(DOMAINS_PAGE, { headers: { "User-Agent": UA } })
+    .then(function (r) {
+      return r.ok ? r.text() : "";
+    })
+    .then(function (html) {
+      var out = [];
+      var main = html.match(/class="btn-primary"\s+href="https?:\/\/([a-z0-9.-]+)/i);
+      if (main) out.push(main[1]);
+      var re = /name:\s*['"]([a-z0-9-]+(?:\.[a-z0-9-]+)+)['"]/gi;
+      var m;
+      while ((m = re.exec(html))) out.push(m[1]);
+      return out;
+    })
+    .catch(function () {
+      return [];
+    });
+}
+
+/**
+ * A domain works only if its search answers with results. Redirects don't count:
+ * old domains redirect to a "transfert" page (or to each other), not to working search.
+ */
+function probeDomain(domain) {
+  var base = "https://" + domain;
+  return tfetch(base + "/template-php/defaut/fetch.php", {
+    method: "POST",
+    headers: {
+      "User-Agent": UA,
+      "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+      "X-Requested-With": "XMLHttpRequest",
+      Referer: base + "/",
+    },
+    body: "query=" + encodeURIComponent("one piece"),
+  })
+    .then(function (r) {
+      return r.ok ? r.text() : "";
+    })
+    .then(function (html) {
+      if (html.indexOf("asn-search-result") === -1) throw new Error("pas de recherche sur " + domain);
+      return base;
+    });
+}
+
+var _base = null; // { p: Promise<string>, t: timestamp }
+
+/** Finds a working anime-sama domain; probes all candidates at once, first to answer wins. */
+function resolveBase() {
+  if (_base && Date.now() - _base.t < BASE_TTL_MS) return _base.p;
+  var p = listedDomains().then(function (listed) {
+    var candidates = listed.concat(FALLBACK_DOMAINS).filter(function (d, i, a) {
+      return /^anime-sama\./i.test(d) && a.indexOf(d) === i;
+    });
+    log("domaines testés: " + candidates.join(", "));
+    return new Promise(function (resolve, reject) {
+      var left = candidates.length;
+      if (!left) reject(new Error("aucun domaine"));
+      candidates.forEach(function (d) {
+        probeDomain(d).then(resolve, function () {
+          if (--left === 0) reject(new Error("aucun domaine anime-sama ne répond"));
+        });
+      });
+    });
+  });
+  _base = { p: p, t: Date.now() };
+  p.then(
+    function (b) {
+      BASE = b;
+      log("domaine: " + b);
+    },
+    function () {
+      _base = null;
+    }
+  );
+  return p;
 }
 
 /* ---------- 1. TMDB ---------- */
@@ -532,8 +620,9 @@ function getStreams(tmdbId, mediaType, season, episode) {
   var ctx = { season: season, episode: episode, showName: "", ep: {} };
   var epInfoP = getEpisodeInfo(tmdbId, season, episode); // in parallel with everything else
 
-  return getTmdb(tmdbId)
-    .then(function (tmdb) {
+  return Promise.all([getTmdb(tmdbId), resolveBase()])
+    .then(function (r) {
+      var tmdb = r[0];
       log("titres: " + JSON.stringify(tmdb.titles));
       if (!tmdb.isAnimation) throw new Error("pas un anime (genre TMDB Animation absent)");
       ctx.showName = tmdb.titles[0] || "";
@@ -592,6 +681,9 @@ function getStreams(tmdbId, mediaType, season, episode) {
       return streams;
     })
     .catch(function (e) {
+      // The site may have just moved: look for the domain again on the next call
+      // (not for non-anime shows, which never touched the site).
+      if (!/pas un anime/.test(e.message)) _base = null;
       console.error("[Anime-Sama] " + e.message);
       return [];
     });
