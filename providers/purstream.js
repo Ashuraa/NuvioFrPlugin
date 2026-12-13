@@ -13,14 +13,17 @@
  * Runtime: Hermes — native fetch, CommonJS, no async/await.
  */
 
-var DOMAINS_URL = "https://raw.githubusercontent.com/wooodyhood/nuvio-repo/main/domains.json";
-var PURSTREAM_FALLBACK = "eat";
-var PURSTREAM_API = "https://api.purstream." + PURSTREAM_FALLBACK + "/api/v1";
-var PURSTREAM_REFERER = "https://purstream." + PURSTREAM_FALLBACK + "/";
+// Official page that tracks Purstream's current domain (it survives domain changes).
+var PURSTREAM_WIKI = "https://purstream.wiki";
+// Used if purstream.wiki is down; tried after the domains it names.
+var FALLBACK_DOMAINS = ["purstream.eat", "purstream.club"];
+var DOMAIN_TTL_MS = 30 * 60 * 1000;
+// Set from the working domain by applyPurstreamDomain() before any Purstream request.
+var PURSTREAM_API = null;
+var PURSTREAM_REFERER = null;
 var PURSTREAM_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 var TMDB_KEY = "f3d757824f08ea2cff45eb8f47ca3a1e";
-var _cachedEndpoint = null;
 
 function purHeaders() {
   return { "User-Agent": PURSTREAM_UA, Referer: PURSTREAM_REFERER };
@@ -83,24 +86,99 @@ function getTmdbSearchMeta(tmdbId, mediaType) {
 
 /* ---------- Purstream domain ---------- */
 
-function detectPurstreamDomain() {
-  if (_cachedEndpoint) return Promise.resolve(_cachedEndpoint);
-  return fetch(DOMAINS_URL)
+var DOMAIN_TIMEOUT_MS = 5000;
+
+/** fetch() with a timeout, so one dead domain can't stall the lookup. */
+function tfetch(url, opts, ms) {
+  return new Promise(function (resolve, reject) {
+    var t = setTimeout(function () {
+      reject(new Error("timeout " + url));
+    }, ms || DOMAIN_TIMEOUT_MS);
+    fetch(url, opts).then(
+      function (r) {
+        clearTimeout(t);
+        resolve(r);
+      },
+      function (e) {
+        clearTimeout(t);
+        reject(e);
+      }
+    );
+  });
+}
+
+function wikiJson(path) {
+  return tfetch(PURSTREAM_WIKI + path, { headers: { "User-Agent": PURSTREAM_UA } })
     .then(function (r) {
-      if (!r.ok) throw new Error();
-      return r.json();
-    })
-    .then(function (d) {
-      var tld = d.purstream || PURSTREAM_FALLBACK;
-      _cachedEndpoint = { api: "https://api.purstream." + tld + "/api/v1", referer: "https://purstream." + tld + "/" };
-      return _cachedEndpoint;
+      return r.ok ? r.json() : {};
     })
     .catch(function () {
-      return {
-        api: "https://api.purstream." + PURSTREAM_FALLBACK + "/api/v1",
-        referer: "https://purstream." + PURSTREAM_FALLBACK + "/",
-      };
+      return {};
     });
+}
+
+/** Domains named by purstream.wiki: /api/status's "domain", then the "main" server of /api/server-status. */
+function listedDomains() {
+  return Promise.all([wikiJson("/api/status"), wikiJson("/api/server-status")]).then(function (r) {
+    var out = [];
+    if (r[0] && typeof r[0].domain === "string") out.push(r[0].domain);
+    ((r[1] && r[1].servers) || []).forEach(function (s) {
+      var host = s && s.id === "main" && typeof s.url === "string" && (s.url.match(/^https?:\/\/([^\/]+)/) || [])[1];
+      if (host) out.push(host);
+    });
+    return out;
+  });
+}
+
+function endpointFor(domain) {
+  domain = domain.replace(/^www\./, "");
+  return { api: "https://api." + domain + "/api/v1", referer: "https://" + domain + "/" };
+}
+
+/** A domain works only if its API answers a real search. */
+function probeDomain(domain) {
+  var ep = endpointFor(domain);
+  return tfetch(ep.api + "/search-bar/search/" + encodeURIComponent("inception"), {
+    headers: { "User-Agent": PURSTREAM_UA, Referer: ep.referer },
+  })
+    .then(function (r) {
+      return r.json();
+    })
+    .then(function (json) {
+      if (!json || json.type !== "success") throw new Error("API muette sur " + domain);
+      return ep;
+    });
+}
+
+var _endpoint = null; // { p: Promise<endpoint>, t: timestamp }
+
+/** Finds a working Purstream domain: all candidates probed at once, first to answer wins. */
+function detectPurstreamDomain() {
+  if (_endpoint && Date.now() - _endpoint.t < DOMAIN_TTL_MS) return _endpoint.p;
+  var p = listedDomains().then(function (listed) {
+    var candidates = listed
+      .map(function (d) {
+        return d.toLowerCase().replace(/^www\./, "");
+      })
+      .concat(FALLBACK_DOMAINS)
+      .filter(function (d, i, a) {
+        return /^purstream\.[a-z0-9.-]+$/.test(d) && a.indexOf(d) === i;
+      });
+    return new Promise(function (resolve, reject) {
+      var left = candidates.length;
+      if (!left) reject(new Error("aucun domaine"));
+      candidates.forEach(function (d) {
+        probeDomain(d).then(resolve, function () {
+          if (--left === 0) reject(new Error("aucun domaine Purstream ne répond"));
+        });
+      });
+    });
+  });
+  _endpoint = { p: p, t: Date.now() };
+  p.catch(function () {
+    _endpoint = null;
+  });
+  return p;
 }
 
 function applyPurstreamDomain(ep) {
@@ -343,6 +421,8 @@ function getStreams(tmdbId, mediaType, season, episode) {
         });
     })
     .catch(function () {
+      // The site may have just moved: look for the domain again on the next call.
+      _endpoint = null;
       return [];
     });
 }
